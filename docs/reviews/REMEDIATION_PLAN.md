@@ -2,7 +2,7 @@
 
 - Date: 2026-11-26
 - Last updated: 2026-11-28
-- Status: **Phases 1–4 implemented and verified; post-review blockers and the explicitly approved backend hardening follow-up fixed and re-verified.** No further phase was requested; no commit or push was performed.
+- Status: **Phases 1–4 implemented and verified; post-review blockers and the explicitly approved backend hardening follow-up fixed, re-verified, committed, and pushed.** No production deployment was performed.
 - Approval rule: implement only after explicit approval. Backend, Docker, Prometheus, and CI changes require separate explicit approval because the original task was audit-only.
 - Source documents: `docs/reviews/FRONTEND_AUDIT.md`, `docs/reviews/API_INTEGRATION_MATRIX.md`, `docs/reviews/SECURITY_REVIEW.md`.
 
@@ -327,11 +327,11 @@ These defects were observed while using backend source as the contract authority
   - `npm test -- --run` — passed: 26 files, 63 tests.
   - `npm audit --audit-level=moderate` — found 0 vulnerabilities.
   - `grep -R -l 'DJP_' web/dist` after the latest build — no output.
-- Still `UNVERIFIED`: real HTTPS/NPM deployment, authenticated dashboard behavior with production credentials, live browser visual/keyboard flows, CLI runtime behavior, live worker stress behavior, and the running dashboard container's use of the newest built assets. The container was not rebuilt or redeployed, and no commit, push, or deployment was performed.
+- Still `UNVERIFIED`: real HTTPS/NPM deployment, authenticated dashboard behavior with production credentials, live browser visual/keyboard flows, CLI runtime behavior, and live worker stress behavior. The dashboard image was locally rebuilt and the container recreated with the newest assets; local smoke checks and the post-build token scan passed. No production deployment was performed.
 
 ## Current approval state
 
-- Phases 1 through 4, the post-review fixes, and the approved backend hardening follow-up are implemented but uncommitted.
-- No further phase was requested or started after that follow-up; no commit, push, or deployment was performed.
-- `web/`, `deploy/`, `docs/PRODUCTION_ARCHITECTURE.md`, `docs/PRODUCTION_CHECKLIST.md`, `docs/reviews/`, and `internal/transport/http/middleware/common_test.go` are untracked; other changes are modified but uncommitted.
+- Phases 1 through 4, the post-review fixes, and the approved backend hardening follow-up are implemented, committed, and pushed to `origin/main`.
+- No further phase was requested; no production deployment was performed.
+- The working tree is clean. The dashboard image was locally rebuilt and the container recreated; the other local services were left unchanged.
 - No real credential was used, printed, or stored; only placeholders and local test credentials were used.
