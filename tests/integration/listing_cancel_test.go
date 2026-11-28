@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -158,6 +159,16 @@ func TestCancelQueuedAndTerminalJobs(t *testing.T) {
 
 	job := createWorkerJob(t, ctx, repository, tenantID, "report.generate", `{}`, 0, time.Now().Add(time.Hour), 0, 3)
 
+	directJob := createWorkerJob(t, ctx, repository, tenantID, "report.generate", `{}`, 0, time.Now().Add(time.Hour), 0, 3)
+	direct, requested, transitioned, err := repository.CancelJob(ctx, tenantID, directJob.ID)
+	if err != nil {
+		t.Fatalf("direct cancel: %v", err)
+	}
+	if requested || !transitioned || direct.Status != domain.StatusCancelled {
+		t.Fatalf("direct cancel flags = requested:%t transitioned:%t status:%q; want false/true/cancelled",
+			requested, transitioned, direct.Status)
+	}
+
 	// Another tenant cannot cancel the job and must not observe it.
 	resp, body := doRequest(t, http.MethodPost, server.URL+"/v1/jobs/"+job.ID.String()+"/cancel", otherToken, "", "")
 	if resp.StatusCode != http.StatusNotFound {
@@ -181,6 +192,15 @@ func TestCancelQueuedAndTerminalJobs(t *testing.T) {
 	}
 	if got := jobStatus(t, pool, job.ID); got != domain.StatusCancelled {
 		t.Fatalf("durable status = %q, want cancelled", got)
+	}
+
+	repeat, repeatRequested, repeatTransitioned, err := repository.CancelJob(ctx, tenantID, job.ID)
+	if err != nil {
+		t.Fatalf("repeat cancel: %v", err)
+	}
+	if repeatRequested || repeatTransitioned || repeat.Status != domain.StatusCancelled {
+		t.Fatalf("repeat cancel flags = requested:%t transitioned:%t status:%q; want false/false/cancelled",
+			repeatRequested, repeatTransitioned, repeat.Status)
 	}
 
 	// Cancelling again is idempotent.
@@ -283,8 +303,13 @@ func TestRecoveryCancelsExpiredJobWithCancellationRequest(t *testing.T) {
 	if _, err := repository.ClaimJob(ctx, "crashed-worker", 50*time.Millisecond); err != nil {
 		t.Fatalf("claim job: %v", err)
 	}
-	if _, _, err := repository.CancelJob(ctx, tenantID, job.ID); err != nil {
+	_, requested, transitioned, err := repository.CancelJob(ctx, tenantID, job.ID)
+	if err != nil {
 		t.Fatalf("request cancellation: %v", err)
+	}
+	if !requested || transitioned {
+		t.Fatalf("cooperative cancel flags = requested:%t transitioned:%t; want true/false",
+			requested, transitioned)
 	}
 
 	time.Sleep(150 * time.Millisecond)
@@ -298,6 +323,77 @@ func TestRecoveryCancelsExpiredJobWithCancellationRequest(t *testing.T) {
 	}
 	if got := jobStatus(t, pool, job.ID); got != domain.StatusCancelled {
 		t.Fatalf("status = %q, want cancelled", got)
+	}
+}
+
+func TestCancelAndRecoveryRaceAlwaysEndsCancelled(t *testing.T) {
+	databaseURL := testDatabaseURL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool := mustIsolatedPool(t, databaseURL)
+	tenantID := uuid.New()
+	repository := postgres.NewJobRepository(pool)
+
+	const jobCount = 24
+	jobs := make([]*domain.Job, 0, jobCount)
+	for i := 0; i < jobCount; i++ {
+		jobs = append(jobs, createWorkerJob(t, ctx, repository, tenantID, "integration.race", `{}`,
+			0, time.Now().Add(-time.Second), 0, 3))
+		if claimed, err := repository.ClaimJob(ctx, "racing-worker", 50*time.Millisecond); err != nil {
+			t.Fatalf("claim job %d: %v", i, err)
+		} else if claimed == nil {
+			t.Fatalf("claim job %d returned no job", i)
+		}
+	}
+
+	cancelErrors := make(chan error, jobCount)
+	go func() {
+		defer close(cancelErrors)
+		for _, job := range jobs {
+			_, requested, transitioned, err := repository.CancelJob(ctx, tenantID, job.ID)
+			if err != nil {
+				cancelErrors <- fmt.Errorf("cancel %s: %w", job.ID, err)
+				continue
+			}
+			if requested == transitioned {
+				cancelErrors <- fmt.Errorf("cancel %s flags = requested:%t transitioned:%t", job.ID, requested, transitioned)
+			}
+		}
+	}()
+
+	recoveryErrors := make(chan error, 1)
+	go func() {
+		defer close(recoveryErrors)
+		// The lease is short. Repeat recovery so every row is processed after
+		// its deadline, while the cancellation calls race with the first pass.
+		for i := 0; i < 20; i++ {
+			time.Sleep(5 * time.Millisecond)
+			if _, err := repository.RecoverExpiredJobs(ctx, jobCount); err != nil {
+				recoveryErrors <- err
+				return
+			}
+		}
+	}()
+
+	for err := range cancelErrors {
+		t.Error(err)
+	}
+	for err := range recoveryErrors {
+		t.Errorf("recover expired jobs: %v", err)
+	}
+
+	for _, job := range jobs {
+		if got := jobStatus(t, pool, job.ID); got != domain.StatusCancelled {
+			t.Errorf("job %s status = %q, want cancelled", job.ID, got)
+		}
+		got, err := repository.GetJobByID(ctx, tenantID, job.ID)
+		if err != nil {
+			t.Fatalf("get job %s: %v", job.ID, err)
+		}
+		if got.CancelRequestedAt == nil {
+			t.Errorf("job %s has no cancel_requested_at", job.ID)
+		}
 	}
 }
 

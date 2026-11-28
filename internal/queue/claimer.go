@@ -31,11 +31,12 @@ type Store interface {
 	// lease token is no longer current or cancellation was requested first.
 	CompleteJob(ctx context.Context, id, leaseToken uuid.UUID, result json.RawMessage) (bool, error)
 
-	// FailJob records a handler failure. A positive retryDelay schedules a
-	// retry; otherwise, or once attempts are exhausted, the job is dead-lettered.
-	// It returns false when the lease token is no longer current or cancellation
-	// was requested first.
-	FailJob(ctx context.Context, id, leaseToken uuid.UUID, cause string, retryDelay time.Duration) (bool, error)
+	// FailJob records a handler failure. retryable decides whether another
+	// attempt is scheduled; retryDelay only controls when it becomes due and may
+	// be zero for full-jitter backoff. Attempts exhaustion still wins. It returns
+	// false when the lease token is no longer current or cancellation was
+	// requested first.
+	FailJob(ctx context.Context, id, leaseToken uuid.UUID, cause string, retryDelay time.Duration, retryable bool) (bool, error)
 
 	// HeartbeatJob renews a running job's lease and reports whether a
 	// cooperative cancellation has been requested while it runs.

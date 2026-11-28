@@ -45,6 +45,7 @@ func TestReportGenerateHandler(t *testing.T) {
 		{"valid", `{"report_id":"r-1","format":"csv"}`, ""},
 		{"default format", `{"report_id":"r-2"}`, ""},
 		{"missing report id", `{"format":"pdf"}`, "report_id"},
+		{"unsupported format", `{"report_id":"r-3","format":"docx"}`, "format"},
 		{"invalid json", `{`, "decode"},
 	}
 	for _, tt := range tests {
@@ -79,6 +80,8 @@ func TestEmailSendHandler(t *testing.T) {
 		{"valid", `{"to":"person@example.com","template":"welcome"}`, ""},
 		{"missing to", `{}`, "to address"},
 		{"invalid to", `{"to":"not-an-email"}`, "to address"},
+		{"display name", `{"to":"Person <person@example.com>"}`, "to address"},
+		{"malformed domain", `{"to":"person@"}`, "to address"},
 		{"invalid json", `{`, "decode"},
 	}
 	for _, tt := range tests {
@@ -112,6 +115,7 @@ func TestDataImportHandler(t *testing.T) {
 	}{
 		{"valid", `{"source":"s3://bucket/key","format":"csv"}`, ""},
 		{"missing source", `{"format":"csv"}`, "source"},
+		{"relative source", `{"source":"bucket/key"}`, "absolute URI"},
 		{"invalid json", `{`, "decode"},
 	}
 	for _, tt := range tests {

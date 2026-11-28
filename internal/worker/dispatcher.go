@@ -50,7 +50,7 @@ func (r *Runner) process(ctx context.Context, job *domain.Job) {
 		// A job can outlive a handler that was removed from the binary. Retrying
 		// will not help, so dead-letter it immediately.
 		if !r.fail(ctx, job, logger,
-			retry.Permanent(fmt.Errorf("no handler registered for job type %q", job.JobType)), 0) {
+			retry.Permanent(fmt.Errorf("no handler registered for job type %q", job.JobType)), 0, false) {
 			if !r.cancelledAfterWrite(ctx, job, logger) {
 				logger.Warn("job failure fenced; lease is no longer held")
 			}
@@ -118,11 +118,12 @@ func (r *Runner) process(ctx context.Context, job *domain.Job) {
 		if timedOut {
 			err = timeoutError(r.handlerTimeout, err)
 		}
+		retryable := retry.ShouldRetry(retry.Classify(err), job.Attempts, job.MaxAttempts)
 		retryDelay := time.Duration(0)
-		if retry.ShouldRetry(retry.Classify(err), job.Attempts, job.MaxAttempts) {
+		if retryable {
 			retryDelay = r.retryDelay(job.Attempts)
 		}
-		if !r.fail(ctx, job, logger, err, retryDelay) {
+		if !r.fail(ctx, job, logger, err, retryDelay, retryable) {
 			if !r.cancelledAfterWrite(ctx, job, logger) {
 				logger.Warn("job failure fenced; lease is no longer held")
 			}
@@ -222,16 +223,17 @@ func (r *Runner) cancelledAfterWrite(ctx context.Context, job *domain.Job, logge
 	return true
 }
 
-// fail records a handler failure. A positive retryDelay schedules a retry until
-// attempts are exhausted; a zero delay dead-letters the job immediately. It
-// returns false when the lease is no longer current or cancellation won the
-// race, so the caller can try to finalize a cancellation instead.
-func (r *Runner) fail(ctx context.Context, job *domain.Job, logger *slog.Logger, cause error, retryDelay time.Duration) bool {
+// fail records a handler failure. A retryable failure schedules another attempt
+// even when full-jitter backoff yields a zero delay; exhausted attempts still
+// dead-letter the job. It returns false when the lease is no longer current or
+// cancellation won the race, so the caller can try to finalize a cancellation
+// instead.
+func (r *Runner) fail(ctx context.Context, job *domain.Job, logger *slog.Logger, cause error, retryDelay time.Duration, retryable bool) bool {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.persistTimeout)
 	defer cancel()
 
 	message := truncateError(cause.Error())
-	failed, err := r.store.FailJob(persistCtx, job.ID, *job.LeaseToken, message, retryDelay)
+	failed, err := r.store.FailJob(persistCtx, job.ID, *job.LeaseToken, message, retryDelay, retryable)
 	if err != nil {
 		logger.Error("fail job", "error", err)
 		return false
@@ -242,7 +244,7 @@ func (r *Runner) fail(ctx context.Context, job *domain.Job, logger *slog.Logger,
 
 	r.metrics.Inc(observability.MetricJobsFailedTotal,
 		observability.L("job_type", job.JobType), observability.L("class", retry.Classify(cause).String()))
-	if retryDelay <= 0 || job.Attempts >= job.MaxAttempts {
+	if !retryable || job.Attempts >= job.MaxAttempts {
 		r.metrics.Inc(observability.MetricJobsDeadTotal, observability.L("job_type", job.JobType))
 		logger.Error("job dead-lettered", "error", message)
 		return true

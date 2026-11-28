@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -170,6 +171,25 @@ func TestAuthenticateMapsMissingKeyToInvalidCredential(t *testing.T) {
 		if _, err := authenticator.Authenticate(context.Background(), token); !errors.Is(err, ErrInvalidCredential) {
 			t.Errorf("Authenticate() error = %v, want ErrInvalidCredential for repo error %v", err, repoErr)
 		}
+	}
+}
+
+func TestAuthenticateRejectsRevokedKey(t *testing.T) {
+	revokedAt := time.Now().UTC()
+	authenticator := NewAuthenticator(&fakeRepository{key: &APIKey{
+		ID:        uuid.New(),
+		TenantID:  uuid.New(),
+		Name:      "revoked-key",
+		Role:      RoleClient,
+		RevokedAt: &revokedAt,
+	}})
+	token, _, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken() error = %v", err)
+	}
+
+	if _, err := authenticator.Authenticate(context.Background(), token); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("Authenticate() error = %v, want ErrInvalidCredential for a revoked key", err)
 	}
 }
 

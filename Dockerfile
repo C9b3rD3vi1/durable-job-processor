@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1.7
 #
-# One multi-stage Dockerfile with a dedicated final image for each binary:
-#   docker build --target api     -t durable-job-api .
-#   docker build --target worker  -t durable-job-worker .
-#   docker build --target migrate -t durable-job-migrate .
-#   docker build --target apikey  -t durable-job-apikey .
+# One multi-stage Dockerfile with a dedicated final image for each runtime target:
+#   docker build --target api       -t durable-job-api .
+#   docker build --target worker    -t durable-job-worker .
+#   docker build --target migrate   -t durable-job-migrate .
+#   docker build --target apikey    -t durable-job-apikey .
+#   docker build --target dashboard -t durable-job-dashboard .
 #
 # All binaries are built once in the builder stage; each runtime stage copies
 # only the binary it needs. The final images are static, non-root and include
@@ -58,3 +59,37 @@ FROM runtime AS apikey
 COPY --from=builder /out/apikey /usr/local/bin/apikey
 USER app
 ENTRYPOINT ["/usr/local/bin/apikey"]
+
+# Optimized dashboard assets. Node is used only in this build stage; the final
+# dashboard image contains static files served by Nginx, not a Node server.
+FROM node:22-alpine AS web-builder
+
+WORKDIR /web
+
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+
+COPY web/ ./
+RUN npm run build
+
+FROM nginx:1.27-alpine AS dashboard
+
+# The official Nginx entrypoint renders /etc/nginx/templates/*.template using
+# runtime environment variables before starting the server. Credentials are
+# injected there, never into the image or browser bundle.
+RUN mkdir -p /var/cache/nginx /run /var/run && \
+    chown -R nginx:nginx /run /var/run /var/cache/nginx /etc/nginx/conf.d /usr/share/nginx/html
+
+COPY web/nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY --from=web-builder --chown=nginx:nginx /web/dist/ /usr/share/nginx/html/
+
+ENV DJP_API_ORIGIN=http://api:8080 \
+    DJP_METRICS_API_ORIGIN=http://api:9090 \
+    DJP_METRICS_WORKER_ORIGIN=http://worker:9091 \
+    DJP_API_TOKEN= \
+    DJP_METRICS_TOKEN=
+
+USER nginx
+EXPOSE 8080
+HEALTHCHECK --interval=10s --timeout=5s --retries=10 --start-period=10s \
+    CMD wget -q -O /dev/null http://127.0.0.1:8080/

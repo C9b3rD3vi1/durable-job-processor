@@ -106,6 +106,11 @@ func (s *Service) List(ctx context.Context, actor Actor, in ListInput) (*ListRes
 // The boolean reports whether the job is running and cancellation is
 // cooperative rather than already applied. Another client key's job is hidden
 // as 404 so ownership cannot be probed through the cancel endpoint.
+//
+// The repository reports whether its atomic update performed the durable
+// transition, so stale pre-read statuses and concurrent idempotent repeats
+// cannot inflate jobs_cancelled_total. A cooperative request and the worker's
+// later finalization are counted only by the worker.
 func (s *Service) Cancel(ctx context.Context, actor Actor, id uuid.UUID) (*domain.Job, bool, error) {
 	if s.repo == nil {
 		return nil, false, fmt.Errorf("job repository is not configured")
@@ -123,8 +128,8 @@ func (s *Service) Cancel(ctx context.Context, actor Actor, id uuid.UUID) (*domai
 	if !actor.canAccess(existing) {
 		return nil, false, fmt.Errorf("%w: job not found", domain.ErrNotFound)
 	}
-	job, cooperative, err := s.repo.CancelJob(ctx, actor.TenantID, id)
-	if err == nil && job != nil {
+	job, cooperative, transitioned, err := s.repo.CancelJob(ctx, actor.TenantID, id)
+	if err == nil && transitioned && job != nil {
 		s.metrics.Inc(observability.MetricJobsCancelledTotal,
 			observability.L("job_type", jobTypeLabel(job.JobType)))
 	}

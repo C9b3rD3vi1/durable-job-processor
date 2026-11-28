@@ -1,5 +1,9 @@
 # Durable Job Processor — Mermaid architecture source
 
+This is the authoritative architecture diagram source. The DOCX, SVG and PNG
+files in this directory are design-only presentation copies from an earlier
+revision and may lag the code; do not use them as the current contract.
+
 ```mermaid
 flowchart TB
   C[Client / Scheduler] -->|HTTPS| EDGE[DNS + TLS + Reverse Proxy]

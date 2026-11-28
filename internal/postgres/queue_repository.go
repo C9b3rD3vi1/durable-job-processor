@@ -131,8 +131,10 @@ func (r *JobRepository) CompleteJob(ctx context.Context, id, leaseToken uuid.UUI
 }
 
 // FailJob records a handler failure only when the caller still holds the lease.
-// A positive retryDelay reschedules the job unless attempts are exhausted.
-func (r *JobRepository) FailJob(ctx context.Context, id, leaseToken uuid.UUID, cause string, retryDelay time.Duration) (bool, error) {
+// retryable controls the status transition; retryDelay only controls when the
+// next attempt is due and may be zero for full-jitter backoff. Exhausted
+// attempts still dead-letter the job.
+func (r *JobRepository) FailJob(ctx context.Context, id, leaseToken uuid.UUID, cause string, retryDelay time.Duration, retryable bool) (bool, error) {
 	if id == uuid.Nil || leaseToken == uuid.Nil {
 		return false, fmt.Errorf("%w: job id and lease token are required", domain.ErrInvalidArgument)
 	}
@@ -140,21 +142,21 @@ func (r *JobRepository) FailJob(ctx context.Context, id, leaseToken uuid.UUID, c
 	const query = `
 		UPDATE jobs
 		SET status = CASE
-		        WHEN $3::double precision IS NULL OR attempts >= max_attempts
+		        WHEN NOT $3::boolean OR attempts >= max_attempts
 		            THEN 'dead'::job_status
 		        ELSE 'retry_wait'::job_status
 		    END,
 		    run_at = CASE
-		        WHEN $3::double precision IS NOT NULL AND attempts < max_attempts
-		            THEN now() + make_interval(secs => $3::double precision)
+		        WHEN $3::boolean AND attempts < max_attempts
+		            THEN now() + make_interval(secs => $4::double precision)
 		        ELSE run_at
 		    END,
 		    finished_at = CASE
-		        WHEN $3::double precision IS NULL OR attempts >= max_attempts
+		        WHEN NOT $3::boolean OR attempts >= max_attempts
 		            THEN now()
 		        ELSE NULL
 		    END,
-		    last_error   = $4,
+		    last_error   = $5,
 		    updated_at   = now(),
 		    locked_by    = NULL,
 		    lease_token  = NULL,
@@ -165,14 +167,15 @@ func (r *JobRepository) FailJob(ctx context.Context, id, leaseToken uuid.UUID, c
 		  AND lease_token = $2
 		  AND cancel_requested_at IS NULL`
 
-	var retrySeconds any
-	if retryDelay > 0 {
-		retrySeconds = retryDelay.Seconds()
+	retrySeconds := retryDelay.Seconds()
+	if retrySeconds < 0 {
+		retrySeconds = 0
 	}
 
 	tag, err := r.pool.Exec(ctx, query,
 		id.String(),
 		leaseToken.String(),
+		retryable,
 		retrySeconds,
 		cause,
 	)

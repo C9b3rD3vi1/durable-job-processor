@@ -203,6 +203,60 @@ func TestCreateJob(t *testing.T) {
 	}
 }
 
+func TestCreateJobMapsScheduledAtToRunAt(t *testing.T) {
+	tenantID := uuid.New()
+	scheduled := time.Date(2026, 11, 20, 10, 30, 0, 0, time.UTC)
+	job := sampleJob(tenantID)
+	job.RunAt = scheduled
+	service := &fakeService{submitJob: job, submitCreated: true}
+	router := testRouter(service, fakePinger{}, 1<<20, testAuthenticator(tenantID))
+
+	body := `{"job_type":"report.generate","payload":{"report_id":"r-1"},"scheduled_at":"2026-11-20T10:30:00Z"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/jobs", bytes.NewBufferString(body))
+	authenticate(req, clientToken)
+	rec := httptest.NewRecorder()
+
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202; body=%s", rec.Code, rec.Body.String())
+	}
+	if service.gotInput.RunAt == nil || !service.gotInput.RunAt.Equal(scheduled) {
+		t.Errorf("submitted RunAt = %v, want %v", service.gotInput.RunAt, scheduled)
+	}
+	var response dto.JobResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !response.RunAt.Equal(scheduled) {
+		t.Errorf("response run_at = %v, want %v", response.RunAt, scheduled)
+	}
+}
+
+func TestCreateJobCanceledContextReturnsRequestCanceled(t *testing.T) {
+	tenantID := uuid.New()
+	service := &fakeService{submitErr: context.Canceled}
+	router := testRouter(service, fakePinger{}, 1<<20, testAuthenticator(tenantID))
+
+	body := `{"job_type":"report.generate","payload":{"report_id":"r-1"}}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/jobs", bytes.NewBufferString(body))
+	authenticate(req, clientToken)
+	rec := httptest.NewRecorder()
+
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusRequestTimeout {
+		t.Fatalf("status = %d, want 408; body=%s", rec.Code, rec.Body.String())
+	}
+	var response dto.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+	if response.Error.Code != "request_canceled" {
+		t.Errorf("error code = %q, want request_canceled", response.Error.Code)
+	}
+}
+
 func TestCreateJobIdempotentReplay(t *testing.T) {
 	tenantID := uuid.New()
 	job := sampleJob(tenantID)
@@ -555,6 +609,56 @@ func TestRateLimitIsPerTenant(t *testing.T) {
 	}
 }
 
+func TestRateLimitIsIsolatedBetweenTenants(t *testing.T) {
+	tenantA := uuid.New()
+	tenantB := uuid.New()
+	service := &fakeService{listResult: &jobs.ListResult{}}
+	authenticator := &fakeAuthenticator{identities: map[string]auth.Identity{
+		clientToken: {
+			TenantID: tenantA,
+			KeyID:    uuid.New(),
+			KeyName:  "tenant-a-key",
+			Role:     auth.RoleClient,
+		},
+		operatorToken: {
+			TenantID: tenantB,
+			KeyID:    uuid.New(),
+			KeyName:  "tenant-b-key",
+			Role:     auth.RoleClient,
+		},
+	}}
+	router := NewRouter(Options{
+		JobService:         service,
+		Pinger:             fakePinger{},
+		Authenticator:      authenticator,
+		Logger:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+		MaxBodyBytes:       1 << 20,
+		RateLimitPerMinute: 1,
+	})
+
+	request := func(token string) int {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/jobs", nil)
+		authenticate(req, token)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if got := request(clientToken); got != http.StatusOK {
+		t.Fatalf("tenant A first status = %d, want 200", got)
+	}
+	if got := request(clientToken); got != http.StatusTooManyRequests {
+		t.Fatalf("tenant A over-limit status = %d, want 429", got)
+	}
+	if got := request(operatorToken); got != http.StatusOK {
+		t.Fatalf("tenant B status = %d, want 200 after tenant A exhausted its budget", got)
+	}
+	if service.gotTenant != tenantB {
+		t.Errorf("last list tenant = %v, want tenant B %v", service.gotTenant, tenantB)
+	}
+}
+
 func TestSubmissionRateLimitIsSeparateFromGeneralLimit(t *testing.T) {
 	tenantID := uuid.New()
 	service := &fakeService{
@@ -654,6 +758,8 @@ func TestReplayJob(t *testing.T) {
 	job.Status = domain.StatusRetryWait
 	job.Attempts = 0
 	job.ReplayCount = 1
+	replayedBy := "operator-key"
+	job.ReplayedBy = &replayedBy
 	service := &fakeService{replayJob: job}
 	router := testRouter(service, fakePinger{}, 1<<20, testAuthenticator(tenantID))
 
@@ -678,6 +784,9 @@ func TestReplayJob(t *testing.T) {
 	}
 	if response.Status != domain.StatusRetryWait || response.ReplayCount != 1 {
 		t.Errorf("response = %+v, want retry_wait with replay_count 1", response)
+	}
+	if response.ReplayedBy == nil || *response.ReplayedBy != "operator-key" {
+		t.Errorf("response replayed_by = %v, want operator-key", response.ReplayedBy)
 	}
 }
 

@@ -261,67 +261,78 @@ func (r *JobRepository) ListJobs(ctx context.Context, tenantID uuid.UUID, filter
 	return list, nil
 }
 
-// CancelJob cancels queued and retry_wait jobs immediately. A running job gets
-// a durable cancellation request that the worker observes through heartbeats;
-// the job remains running until the handler exits.
-func (r *JobRepository) CancelJob(ctx context.Context, tenantID, id uuid.UUID) (*domain.Job, bool, error) {
+// CancelJob cancels queued and retry_wait jobs immediately and reports the
+// durable transition. A running job gets a durable cancellation request that
+// the worker observes through heartbeats; the job remains running until the
+// handler exits and the worker finalizes the transition.
+//
+// Both branches are one atomic UPDATE. Splitting them would let lease recovery
+// requeue a running job between the two statements, after which neither branch
+// would match and a valid cancellation would be reported as a conflict.
+func (r *JobRepository) CancelJob(ctx context.Context, tenantID, id uuid.UUID) (*domain.Job, bool, bool, error) {
 	if tenantID == uuid.Nil || id == uuid.Nil {
-		return nil, false, fmt.Errorf("%w: tenant id and job id are required", domain.ErrInvalidArgument)
+		return nil, false, false, fmt.Errorf("%w: tenant id and job id are required", domain.ErrInvalidArgument)
 	}
 
-	const immediate = `
-		UPDATE jobs
-		SET status              = 'cancelled',
-		    finished_at         = now(),
-		    cancel_requested_at = COALESCE(cancel_requested_at, now()),
+	const query = `
+		UPDATE jobs AS j
+		SET status = CASE
+		        WHEN j.status IN ('queued', 'retry_wait') THEN 'cancelled'::job_status
+		        ELSE j.status
+		    END,
+		    finished_at = CASE
+		        WHEN j.status IN ('queued', 'retry_wait') THEN now()
+		        ELSE j.finished_at
+		    END,
+		    cancel_requested_at = COALESCE(j.cancel_requested_at, now()),
 		    updated_at          = now(),
-		    locked_by           = NULL,
-		    lease_token         = NULL,
-		    locked_until        = NULL,
-		    heartbeat_at        = NULL
-		WHERE id = $1
-		  AND tenant_id = $2
-		  AND status IN ('queued', 'retry_wait')
+		    locked_by = CASE
+		        WHEN j.status IN ('queued', 'retry_wait') THEN NULL
+		        ELSE j.locked_by
+		    END,
+		    lease_token = CASE
+		        WHEN j.status IN ('queued', 'retry_wait') THEN NULL
+		        ELSE j.lease_token
+		    END,
+		    locked_until = CASE
+		        WHEN j.status IN ('queued', 'retry_wait') THEN NULL
+		        ELSE j.locked_until
+		    END,
+		    heartbeat_at = CASE
+		        WHEN j.status IN ('queued', 'retry_wait') THEN NULL
+		        ELSE j.heartbeat_at
+		    END
+		WHERE j.id = $1
+		  AND j.tenant_id = $2
+		  AND j.status IN ('queued', 'retry_wait', 'running')
 		RETURNING ` + jobColumns
 
-	job, err := scanJob(r.pool.QueryRow(ctx, immediate, id.String(), tenantID.String()))
+	job, err := scanJob(r.pool.QueryRow(ctx, query, id.String(), tenantID.String()))
 	if err == nil {
-		return job, false, nil
+		switch job.Status {
+		case domain.StatusCancelled:
+			return job, false, true, nil
+		case domain.StatusRunning:
+			return job, true, false, nil
+		default:
+			return nil, false, false, fmt.Errorf("cancel job: unexpected status %s", job.Status)
+		}
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, fmt.Errorf("cancel job: %w", err)
+		return nil, false, false, fmt.Errorf("cancel job: %w", err)
 	}
 
-	// The job may already be running. Record a cooperative cancellation request
-	// without clearing the lease; the worker remains responsible for stopping
-	// the handler and finalizing the cancelled state.
-	const request = `
-		UPDATE jobs
-		SET cancel_requested_at = COALESCE(cancel_requested_at, now()),
-		    updated_at          = now()
-		WHERE id = $1
-		  AND tenant_id = $2
-		  AND status = 'running'
-		RETURNING ` + jobColumns
-
-	job, err = scanJob(r.pool.QueryRow(ctx, request, id.String(), tenantID.String()))
-	if err == nil {
-		return job, true, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, fmt.Errorf("request job cancellation: %w", err)
-	}
-
-	// Neither statement matched. Distinguish an unknown tenant-scoped job, an
-	// idempotent repeat, and a terminal job that cannot be cancelled.
+	// No row was updated by the atomic statement. Distinguish an unknown
+	// tenant-scoped job, an idempotent repeat, and a terminal job that cannot be
+	// cancelled. Repeated cooperative requests are handled by the UPDATE above.
 	job, err = r.GetJobByID(ctx, tenantID, id)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if job.Status == domain.StatusCancelled {
-		return job, false, nil
+		return job, false, false, nil
 	}
-	return nil, false, fmt.Errorf("%w: job cannot be cancelled from status %s",
+	return nil, false, false, fmt.Errorf("%w: job cannot be cancelled from status %s",
 		domain.ErrInvalidTransition, job.Status)
 }
 

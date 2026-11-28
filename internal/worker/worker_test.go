@@ -23,8 +23,9 @@ import (
 )
 
 type failureRecord struct {
-	cause string
-	delay time.Duration
+	cause     string
+	delay     time.Duration
+	retryable bool
 }
 
 type fakeStore struct {
@@ -106,7 +107,7 @@ func (s *fakeStore) CompleteJob(_ context.Context, id, _ uuid.UUID, result json.
 	return true, nil
 }
 
-func (s *fakeStore) FailJob(_ context.Context, id, _ uuid.UUID, cause string, delay time.Duration) (bool, error) {
+func (s *fakeStore) FailJob(_ context.Context, id, _ uuid.UUID, cause string, delay time.Duration, retryable bool) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -116,7 +117,7 @@ func (s *fakeStore) FailJob(_ context.Context, id, _ uuid.UUID, cause string, de
 	if !s.failOK {
 		return false, nil
 	}
-	s.failed[id] = failureRecord{cause: cause, delay: delay}
+	s.failed[id] = failureRecord{cause: cause, delay: delay, retryable: retryable}
 	return true, nil
 }
 
@@ -411,11 +412,51 @@ func TestProcessHandlerErrorSchedulesRetry(t *testing.T) {
 	if record.delay != 2*time.Second {
 		t.Errorf("retry delay = %v, want 2s", record.delay)
 	}
+	if !record.retryable {
+		t.Error("retryable failure was not marked retryable")
+	}
 	if record.cause != "boom" {
 		t.Errorf("cause = %q, want boom", record.cause)
 	}
 	if _, completed := store.completion(job.ID); completed {
 		t.Error("failed job was recorded as completed")
+	}
+}
+
+func TestProcessRetryableFailureWithZeroJitterStillRetries(t *testing.T) {
+	store := newFakeStore()
+	metrics := observability.NewMetrics()
+	registry := registryWith(t, "test.zero-jitter", handlers.HandlerFunc(func(context.Context, domain.Job) (json.RawMessage, error) {
+		return nil, errors.New("transient")
+	}))
+	runner := newRunner(t, store, registry, func(cfg *Config) {
+		cfg.RetryBaseDelay = 2 * time.Second
+		cfg.Metrics = metrics
+	})
+	runner.jitter = func() float64 { return 0 }
+	job := testJob("test.zero-jitter", 1, 3)
+
+	runner.process(context.Background(), job)
+
+	record, ok := store.failure(job.ID)
+	if !ok {
+		t.Fatal("job failure was not recorded")
+	}
+	if !record.retryable {
+		t.Fatal("zero-jitter retryable failure was dead-lettered")
+	}
+	if record.delay != 0 {
+		t.Errorf("retry delay = %v, want 0 from full-jitter backoff", record.delay)
+	}
+
+	recorder := httptest.NewRecorder()
+	metrics.Handler("").ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := recorder.Body.String()
+	if !strings.Contains(body, `jobs_retried_total{job_type="test.zero-jitter"} 1`) {
+		t.Errorf("retry was not counted:\n%s", body)
+	}
+	if strings.Contains(body, `jobs_dead_lettered_total{job_type="test.zero-jitter"}`) {
+		t.Errorf("zero-jitter retry was dead-lettered:\n%s", body)
 	}
 }
 
@@ -595,6 +636,9 @@ func TestProcessPermanentFailureDeadLetters(t *testing.T) {
 	if record.delay != 0 {
 		t.Errorf("retry delay = %v, want 0 (dead-letter)", record.delay)
 	}
+	if record.retryable {
+		t.Error("permanent failure was marked retryable")
+	}
 	if record.cause != "bad input" {
 		t.Errorf("cause = %q, want bad input", record.cause)
 	}
@@ -616,6 +660,9 @@ func TestProcessExhaustedAttemptsDeadLetters(t *testing.T) {
 	}
 	if record.delay != 0 {
 		t.Errorf("retry delay = %v, want 0 (dead-letter)", record.delay)
+	}
+	if record.retryable {
+		t.Error("exhausted failure was marked retryable")
 	}
 }
 

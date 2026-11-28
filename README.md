@@ -59,8 +59,13 @@ worker claim loops <- FOR UPDATE SKIP LOCKED <- queue rows
 typed handler -> heartbeat/fencing -> result, retry or dead-letter
 ```
 
-There is no browser-based job management UI. Grafana is provided for metrics
-only; job operations are performed through the HTTP API.
+The `web/` directory contains a React/TypeScript operational dashboard. It is
+served locally by the `dashboard` Compose service, and its same-origin
+production deployment path is defined in
+[`docs/PRODUCTION_ARCHITECTURE.md`](docs/PRODUCTION_ARCHITECTURE.md) with the
+operational gates in [`docs/PRODUCTION_CHECKLIST.md`](docs/PRODUCTION_CHECKLIST.md). Grafana
+remains the metrics and alerting UI, and job operations remain enforced by the
+HTTP API.
 
 Implemented capabilities include:
 
@@ -76,8 +81,11 @@ Implemented capabilities include:
 - structured logs, health probes and Prometheus metrics;
 - multi-stage container images, a Compose stack and CI.
 
-Not included in this repository: a job-management web UI, job update/delete API,
-AWS/Terraform deployment and a Kubernetes lab. See
+Not included in this repository: job update/delete API, AWS/Terraform
+deployment and a Kubernetes lab. The dashboard source is in `web/` and its
+locally built image is wired into Compose; it has not been deployed to a live
+environment. See
+[`docs/PRODUCTION_ARCHITECTURE.md`](docs/PRODUCTION_ARCHITECTURE.md) and
 [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
 ## Quick start
@@ -104,8 +112,8 @@ docker compose up --build -d
 ```
 
 Compose starts PostgreSQL first, waits for its health check, applies migrations,
-then starts one API, one worker, Prometheus and Grafana. The `apikey` Compose
-service is a one-shot CLI and does not stay running; use
+then starts one API, one worker, the dashboard proxy, Prometheus and Grafana.
+The `apikey` Compose service is a one-shot CLI and does not stay running; use
 `docker compose run --rm apikey ...` for key commands.
 
 Provision a tenant and an operator key:
@@ -165,6 +173,7 @@ separate `cmd/migrate` deployment is recommended for controlled rollouts.
 
 | Service | URL | Credentials |
 |---|---|---|
+| Dashboard | `http://localhost:8081` | Local loopback only; production requires ingress access control |
 | Job API | `http://localhost:8080` | Bearer API key |
 | API metrics | `http://localhost:9092/metrics` | Bearer `local-metrics-token` |
 | Worker metrics | `http://localhost:9093/metrics` | Bearer `local-metrics-token` |
@@ -633,7 +642,7 @@ Submits a job.
 Headers:
 
 - `Authorization: Bearer <api-key>` — required
-- `Content-Type: application/json` — required
+- `Content-Type: application/json` — recommended; the handler decodes one JSON object and rejects invalid or multiple JSON values, but does not require this header
 - `Idempotency-Key: <string>` — optional, max 255 characters
 
 Request body:
@@ -700,9 +709,10 @@ Successful job response:
 
 The public job response deliberately omits `payload`, `idempotency_key`, lease
 fields (`locked_by`, `lease_token`, `locked_until`, `heartbeat_at`) and
-`created_by_api_key_id`. It includes `result`, `last_error`, `replayed_at`,
-`cancel_requested_at`, `started_at` and `finished_at` only when those fields are
-set.
+`created_by_api_key_id`. It includes `result`, `last_error`, `replayed_by`,
+`replayed_at`, `cancel_requested_at`, `started_at` and `finished_at` only when
+those fields are set. `replayed_by` is the API key name that performed the
+replay, not a secret.
 
 ### `GET /v1/jobs/{id}`
 
@@ -800,10 +810,14 @@ The API rejects unknown job types before persistence.
 
 | Job type | Required payload | Optional payload | Result |
 |---|---|---|---|
-| `report.generate` | `report_id` | `format` (default `pdf`) | `report_id`, `format`, `status: "generated"` |
-| `email.send` | `to` containing `@` | `template` | `to`, `template`, `status: "sent"`, `deliverer: "simulator"` |
-| `data.import` | `source` | `format` | `source`, `format`, `status: "imported"` |
+| `report.generate` | `report_id` | `format`: `pdf` (default) or `csv` | `report_id`, `format`, `status: "generated"` |
+| `email.send` | `to`: a plain address parsed by `net/mail` | `template` | `to`, `template`, `status: "sent"`, `deliverer: "simulator"` |
+| `data.import` | `source`: an absolute URI with a scheme, such as `s3://bucket/key` | `format` | `source`, `format`, `status: "imported"` |
 | `webhook.deliver` | public HTTP(S) `url` | `body`, `headers` | `delivered: true`, `status_code` |
+
+`email.send` rejects display names such as `User <user@example.com>`; `to` must
+be exactly the parsed address. `data.import` rejects relative paths and URIs
+without a host or opaque target.
 
 Examples:
 
@@ -880,9 +894,15 @@ While a handler runs, the worker renews `locked_until` every
 `HEARTBEAT_INTERVAL`. A zero-row heartbeat means another worker owns the job, so
 the handler context is cancelled and its result is discarded.
 
-Completion and failure writes require the same `lease_token` as the claim. A
-stale worker therefore cannot overwrite a job that was recovered and claimed by
-another worker.
+Completion, failure and cooperative-cancel finalization writes require `status =
+'running'` and the same `lease_token` as the claim; cancel finalization also
+requires a durable `cancel_requested_at`. A stale worker therefore cannot
+overwrite a job that was recovered and claimed by another worker. These terminal
+writes deliberately do **not** also require `locked_until >= now()`: once the
+correct token holder has finished the work, a late result is accepted even if
+the lease deadline passed. Heartbeat is stricter because it requires an
+unexpired lease; recovery owns a job only after heartbeat stops renewing it and
+the token is cleared.
 
 ### Retries and dead-lettering
 
@@ -1014,7 +1034,7 @@ startup.
 | `TENANT_SUBMIT_RATE_LIMIT_PER_MINUTE` | `120` | Additional per-tenant submit budget per fixed minute; `0` disables |
 | `API_REPLICAS` | `1` | Declared API replica count; informational, does not change limiter behavior |
 | `WEBHOOK_ALLOWED_HOSTS` | empty | Comma-separated destination allow-list; leading `.` permits subdomains |
-| `WEBHOOK_ALLOW_PRIVATE_IPS` | `false` | Local/test escape hatch; rejected in production environments |
+| `WEBHOOK_ALLOW_PRIVATE_IPS` | `false` | Local/test escape hatch; requires an explicitly non-production `APP_ENV` |
 | `METRICS_ENABLED` | `true` | Serve Prometheus metrics on a dedicated listener |
 | `METRICS_ADDR` | `127.0.0.1:9090` | Metrics listener address |
 | `METRICS_TOKEN` | empty | Required when `METRICS_ADDR` is not loopback |
@@ -1027,8 +1047,10 @@ Validation rules:
 - `API_REPLICAS` must be at least `1`. Any positive value is accepted because
   both rate-limit budgets use shared PostgreSQL counters and remain correct
   across API replicas.
-- `WEBHOOK_ALLOW_PRIVATE_IPS=true` is rejected when `APP_ENV` is `production`,
-  `prod` or `live`.
+- `WEBHOOK_ALLOW_PRIVATE_IPS=true` requires `APP_ENV` to contain an explicit
+  development token (`development`, `dev`, `local`, `test` or `testing`) and no
+  production-like token (`production`, `prod`, `prd`, `live`, including prefix
+  matches such as `prod2` or `live-us`). Unknown or empty values fail closed.
 
 The total HTTP body limit is `MAX_PAYLOAD_BYTES + 64 KiB` to allow for JSON
 framing.
@@ -1036,21 +1058,31 @@ framing.
 ### Rate limiting
 
 Authentication runs before rate limiting, so budgets are keyed by the tenant of
-the verified API key and unknown keys never consume capacity. Two independent
-fixed-minute budgets are enforced:
+the verified API key, unknown keys never consume capacity, and public health
+routes are not limited. Two independent fixed-one-minute budgets are enforced:
 
-- `request` applies to all authenticated `/v1` routes;
+- `request` applies to every authenticated `/v1` route;
 - `submission` applies only to `POST /v1/jobs`, in addition to the general
   budget.
 
-A submission checks the submission budget first, so an exhausted submit budget
-does not consume general request capacity. Both counters live in PostgreSQL and
-are updated atomically, so the limits apply to the whole deployment rather than
-to individual API processes. A `0` budget disables that scope.
+Middleware order is exact. `GET`, cancel and replay pass through authentication,
+then the general limiter; replay's operator-role check runs after that limiter,
+so a forbidden replay attempt still consumes the general budget. `POST
+/v1/jobs` passes through authentication, then the submission limiter, then the
+general limiter. A submission rejection therefore does not consume general
+capacity, but a general-limit rejection after submission succeeded **does**
+consume submission capacity.
 
-A rejected request returns `429 rate_limited` with a `Retry-After` header. If the
-counter store cannot be reached, the API denies the request with `503
-rate_limiter_unavailable` rather than silently allowing traffic past the budget.
+The fixed window is one minute. When a shared store is configured, counters are
+keyed by scope, tenant and a clock-truncated one-minute window in PostgreSQL, so
+the budget applies to every API replica. Without that store, the router falls
+back to process-local in-memory counters whose window starts at the tenant's
+first counted request. A `0` budget disables that scope.
+
+A rejected request returns `429 rate_limited` with a `Retry-After` header of at
+least one second. If the shared counter store cannot be reached, the API denies
+the request with `503 rate_limiter_unavailable` rather than silently allowing
+traffic past the budget.
 
 ## Observability
 
@@ -1120,7 +1152,7 @@ dashboard from `monitoring/grafana/`.
   dial time to prevent rebinding.
 - Webhook redirects and URL credentials are rejected.
 - Non-loopback metrics listeners require a bearer token.
-- Production environments reject the private-IP webhook escape hatch.
+- Environments without an explicit development token reject the private-IP webhook escape hatch.
 
 ## Operations
 
@@ -1201,13 +1233,15 @@ the full suite runs on every push and pull request.
 
 ## Container delivery and CI
 
-The multi-stage `Dockerfile` builds one image per binary:
+The multi-stage `Dockerfile` builds four Go binary images plus one static
+dashboard image:
 
 ```text
 ghcr.io/<owner>/durable-job-processor-api:latest
 ghcr.io/<owner>/durable-job-processor-worker:latest
 ghcr.io/<owner>/durable-job-processor-migrate:latest
 ghcr.io/<owner>/durable-job-processor-apikey:latest
+ghcr.io/<owner>/durable-job-processor-dashboard:latest
 ```
 
 Repository names are lowercased for GHCR. Branch, full commit SHA and `latest`
@@ -1215,11 +1249,13 @@ tags are produced where applicable.
 
 GitHub Actions:
 
-- checks formatting and runs `go vet`;
+- checks Go formatting and runs `go vet` and `golangci-lint`;
 - runs unit and race tests;
 - runs PostgreSQL integration tests;
-- validates the Compose configuration;
-- builds all four images;
+- runs frontend format, typecheck, lint, tests, build and dependency audit;
+- runs `govulncheck` and generates an SBOM;
+- validates both Compose configurations;
+- builds all five images, including the static dashboard;
 - publishes images to GHCR only on pushes to `main`;
 - builds without pushing on pull requests.
 
@@ -1249,19 +1285,22 @@ internal/worker/         Claim loops, heartbeats, recovery, dispatch and shutdow
 internal/transport/http/ Router, handlers, DTOs and middleware
 migrations/              Embedded versioned SQL migrations
 tests/integration/       PostgreSQL-backed API and worker tests
+web/                     React/TypeScript dashboard, Nginx config and tests
+deploy/                  Local simulation and NPM compatibility guidance
 docs/architecture/       Architecture design and diagrams
 docs/monitoring/         Scrape, dashboard, alert and runbook guidance
 docs/runbooks/           Failure drills
 monitoring/prometheus/   Prometheus scrape config and starter alert rules
 monitoring/grafana/      Provisioned datasource and dashboard
 .github/workflows/       CI pipeline
-Dockerfile               Multi-stage images for api, worker, migrate and apikey
+Dockerfile               Multi-stage images for four binaries and the dashboard
 compose.yaml             Full local stack
 Makefile                 Common build, test and stack targets
 ```
 
 ## Further documentation
 
+- [Production architecture](docs/PRODUCTION_ARCHITECTURE.md)
 - [Architecture design](docs/architecture/Durable_Job_Processor_Architecture_Design.docx)
 - [Architecture diagram source](docs/architecture/Durable_Job_Processor_Architecture_Mermaid.md)
 - [Monitoring guide](docs/monitoring/README.md)

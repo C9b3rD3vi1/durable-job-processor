@@ -60,6 +60,45 @@ jobs:
       - name: Build binaries
         run: go build ./...
 
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Audit dependencies
+        run: npm audit --audit-level=moderate
+
   lint:
     name: Go lint
     runs-on: ubuntu-latest
@@ -131,6 +170,8 @@ jobs:
             suffix: migrate
           - target: apikey
             suffix: apikey
+          - target: dashboard
+            suffix: dashboard
 
     steps:
       - name: Check out repository

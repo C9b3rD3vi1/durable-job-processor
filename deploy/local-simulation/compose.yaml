@@ -1,0 +1,120 @@
+# Non-destructive local verification of the production dashboard path.
+# Use a separate Compose project name so this never touches the default stack.
+# Values are local-only placeholders; no production credential belongs here.
+
+x-app-env: &app-env
+  APP_ENV: development
+  LOG_LEVEL: info
+  DATABASE_URL: postgres://jobs:jobs@postgres:5432/jobs?sslmode=disable
+  DB_MAX_CONNS: "10"
+  DB_MIN_CONNS: "0"
+  DB_CONNECT_TIMEOUT: 5s
+  AUTO_MIGRATE: "false"
+  SHUTDOWN_TIMEOUT: 15s
+  WORKER_CONCURRENCY: "2"
+  POLL_INTERVAL: 1s
+  LEASE_DURATION: 60s
+  HEARTBEAT_INTERVAL: 15s
+  HANDLER_TIMEOUT: 30s
+  RETRY_BASE_DELAY: 5s
+  RETRY_MAX_DELAY: 15m
+  RECOVERY_INTERVAL: 30s
+  MAX_ATTEMPTS: "5"
+  MAX_PAYLOAD_BYTES: "262144"
+  TENANT_MAX_OUTSTANDING_JOBS: "1000"
+  TENANT_RATE_LIMIT_PER_MINUTE: "600"
+  TENANT_SUBMIT_RATE_LIMIT_PER_MINUTE: "120"
+  API_REPLICAS: "1"
+  WEBHOOK_ALLOWED_HOSTS: ""
+  WEBHOOK_ALLOW_PRIVATE_IPS: "false"
+  METRICS_ENABLED: "true"
+  METRICS_TOKEN: ${METRICS_TOKEN:-local-metrics-token}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: jobs
+      POSTGRES_PASSWORD: jobs
+      POSTGRES_DB: jobs
+    ports:
+      - "127.0.0.1:15432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobs -d jobs"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: migrate
+    environment:
+      <<: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: api
+    environment:
+      <<: *app-env
+      HTTP_ADDR: :8080
+      METRICS_ADDR: :9090
+    ports:
+      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:19002:9090"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: worker
+    environment:
+      <<: *app-env
+      METRICS_ADDR: :9091
+    ports:
+      - "127.0.0.1:19003:9091"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  dashboard:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: dashboard
+    environment:
+      DJP_API_ORIGIN: http://api:8080
+      DJP_METRICS_API_ORIGIN: http://api:9090
+      DJP_METRICS_WORKER_ORIGIN: http://worker:9091
+      DJP_API_TOKEN: ${DJP_API_TOKEN:-}
+      DJP_METRICS_TOKEN: ${METRICS_TOKEN:-local-metrics-token}
+    ports:
+      - "127.0.0.1:18081:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+      worker:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped

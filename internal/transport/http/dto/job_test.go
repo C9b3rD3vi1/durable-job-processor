@@ -34,6 +34,9 @@ func TestNewJobResponse(t *testing.T) {
 		StartedAt:         &started,
 		FinishedAt:        &finished,
 		CancelRequestedAt: &cancelRequested,
+		ReplayCount:       1,
+		ReplayedBy:        stringPtr("operator-key"),
+		ReplayedAt:        &finished,
 	}
 
 	response := NewJobResponse(job)
@@ -61,6 +64,9 @@ func TestNewJobResponse(t *testing.T) {
 	}
 	if !strings.Contains(string(encoded), `"result":{"ok":true}`) {
 		t.Errorf("response JSON missing result: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), `"replayed_by":"operator-key"`) {
+		t.Errorf("response JSON missing replayed_by: %s", encoded)
 	}
 }
 

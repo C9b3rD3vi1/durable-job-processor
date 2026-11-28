@@ -140,6 +140,15 @@ func (a *Authenticator) Authenticate(ctx context.Context, token string) (Identit
 		}
 		return Identity{}, fmt.Errorf("authenticate API key: %w", err)
 	}
+	if key == nil {
+		return Identity{}, fmt.Errorf("authenticate API key: repository returned no metadata")
+	}
+	// The repository query already excludes revoked keys. Check the durable
+	// state again so a repository change or a stale/incorrect implementation
+	// cannot turn a revoked key into an authenticated identity.
+	if !key.Active() {
+		return Identity{}, ErrInvalidCredential
+	}
 	if !key.Role.Valid() {
 		return Identity{}, fmt.Errorf("API key %s has invalid role %q", key.ID, key.Role)
 	}

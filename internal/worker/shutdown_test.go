@@ -148,7 +148,7 @@ func (s *blockingFailStore) ClaimJob(context.Context, string, time.Duration) (*d
 	return s.job, nil
 }
 
-func (s *blockingFailStore) FailJob(context.Context, uuid.UUID, uuid.UUID, string, time.Duration) (bool, error) {
+func (s *blockingFailStore) FailJob(context.Context, uuid.UUID, uuid.UUID, string, time.Duration, bool) (bool, error) {
 	s.once.Do(func() { close(s.entered) })
 	<-s.release
 	return true, nil

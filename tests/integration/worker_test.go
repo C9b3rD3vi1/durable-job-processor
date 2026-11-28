@@ -456,7 +456,7 @@ func TestCompleteAndFailAreFenced(t *testing.T) {
 	if err != nil || claimedOther == nil {
 		t.Fatalf("claim other job = %v, %v", claimedOther, err)
 	}
-	failed, err := repository.FailJob(ctx, claimedOther.ID, uuid.New(), "stale", 0)
+	failed, err := repository.FailJob(ctx, claimedOther.ID, uuid.New(), "stale", 0, false)
 	if err != nil || failed {
 		t.Fatalf("stale FailJob() = %v, %v; want false, nil", failed, err)
 	}
@@ -464,7 +464,7 @@ func TestCompleteAndFailAreFenced(t *testing.T) {
 		t.Fatalf("status after stale failure = %q, want running", got)
 	}
 
-	failed, err = repository.FailJob(ctx, claimedOther.ID, *claimedOther.LeaseToken, "terminal", 0)
+	failed, err = repository.FailJob(ctx, claimedOther.ID, *claimedOther.LeaseToken, "terminal", 0, false)
 	if err != nil || !failed {
 		t.Fatalf("FailJob() = %v, %v; want true, nil", failed, err)
 	}
@@ -489,7 +489,7 @@ func TestFailJobSchedulesRetryThenDeadLetters(t *testing.T) {
 	if err != nil || claimed == nil {
 		t.Fatalf("first claim = %v, %v", claimed, err)
 	}
-	retried, err := repository.FailJob(ctx, claimed.ID, *claimed.LeaseToken, "transient", time.Hour)
+	retried, err := repository.FailJob(ctx, claimed.ID, *claimed.LeaseToken, "transient", time.Hour, true)
 	if err != nil || !retried {
 		t.Fatalf("FailJob() = %v, %v; want true, nil", retried, err)
 	}
@@ -522,7 +522,7 @@ func TestFailJobSchedulesRetryThenDeadLetters(t *testing.T) {
 		t.Errorf("attempts = %d, want 2", claimedAgain.Attempts)
 	}
 
-	dead, err := repository.FailJob(ctx, claimedAgain.ID, *claimedAgain.LeaseToken, "exhausted", time.Hour)
+	dead, err := repository.FailJob(ctx, claimedAgain.ID, *claimedAgain.LeaseToken, "exhausted", time.Hour, true)
 	if err != nil || !dead {
 		t.Fatalf("second FailJob() = %v, %v; want true, nil", dead, err)
 	}
@@ -535,6 +535,40 @@ func TestFailJobSchedulesRetryThenDeadLetters(t *testing.T) {
 	}
 	if got.FinishedAt == nil {
 		t.Error("finished_at is nil for a dead job")
+	}
+}
+
+func TestFailJobRetryableZeroDelaySchedulesRetry(t *testing.T) {
+	databaseURL := testDatabaseURL(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool := mustIsolatedPool(t, databaseURL)
+	tenantID := uuid.New()
+	repository := postgres.NewJobRepository(pool)
+	job := createWorkerJob(t, ctx, repository, tenantID, "integration.zero-delay", `{}`, 0, time.Now().Add(-time.Second), 0, 2)
+
+	claimed, err := repository.ClaimJob(ctx, "zero-delay", time.Minute)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim job = %v, %v", claimed, err)
+	}
+	retried, err := repository.FailJob(ctx, claimed.ID, *claimed.LeaseToken, "jitter was zero", 0, true)
+	if err != nil || !retried {
+		t.Fatalf("FailJob() = %v, %v; want true, nil", retried, err)
+	}
+
+	got, err := repository.GetJobByID(ctx, tenantID, job.ID)
+	if err != nil {
+		t.Fatalf("get retry job: %v", err)
+	}
+	if got.Status != domain.StatusRetryWait {
+		t.Fatalf("status = %q, want retry_wait", got.Status)
+	}
+	if got.RunAt.After(time.Now().Add(time.Second)) {
+		t.Errorf("run_at = %v, want immediately due retry", got.RunAt)
+	}
+	if got.FinishedAt != nil {
+		t.Error("finished_at must be nil while waiting to retry")
 	}
 }
 

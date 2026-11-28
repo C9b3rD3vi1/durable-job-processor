@@ -36,12 +36,13 @@ type fakeRepository struct {
 	gotLimit   int
 	gotListTen uuid.UUID
 
-	cancelCalls  int
-	cancelJob    *domain.Job
-	cancelReq    bool
-	cancelErr    error
-	gotCancelTan uuid.UUID
-	gotCancelID  uuid.UUID
+	cancelCalls        int
+	cancelJob          *domain.Job
+	cancelReq          bool
+	cancelTransitioned bool
+	cancelErr          error
+	gotCancelTan       uuid.UUID
+	gotCancelID        uuid.UUID
 
 	replayCalls   int
 	replayJob     *domain.Job
@@ -77,11 +78,11 @@ func (f *fakeRepository) ListJobs(_ context.Context, tenantID uuid.UUID, filter 
 	return f.listJobs, f.listErr
 }
 
-func (f *fakeRepository) CancelJob(_ context.Context, tenantID, id uuid.UUID) (*domain.Job, bool, error) {
+func (f *fakeRepository) CancelJob(_ context.Context, tenantID, id uuid.UUID) (*domain.Job, bool, bool, error) {
 	f.cancelCalls++
 	f.gotCancelTan = tenantID
 	f.gotCancelID = id
-	return f.cancelJob, f.cancelReq, f.cancelErr
+	return f.cancelJob, f.cancelReq, f.cancelTransitioned, f.cancelErr
 }
 
 func (f *fakeRepository) ReplayJob(_ context.Context, tenantID, id uuid.UUID, replayedBy string) (*domain.Job, error) {

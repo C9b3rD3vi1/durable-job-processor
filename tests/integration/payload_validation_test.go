@@ -27,8 +27,11 @@ func TestSubmitRejectsPayloadThatFailsJobSchema(t *testing.T) {
 		body string
 	}{
 		{"report without id", `{"job_type":"report.generate","payload":{}}`},
+		{"report with unsupported format", `{"job_type":"report.generate","payload":{"report_id":"r-1","format":"docx"}}`},
 		{"email without recipient", `{"job_type":"email.send","payload":{"template":"welcome"}}`},
+		{"email with display name", `{"job_type":"email.send","payload":{"to":"User <user@example.com>"}}`},
 		{"import without source", `{"job_type":"data.import","payload":{}}`},
+		{"import with relative source", `{"job_type":"data.import","payload":{"source":"bucket/key"}}`},
 		{"webhook with invalid url", `{"job_type":"webhook.deliver","payload":{"url":"file:///tmp/hook"}}`},
 	}
 	for _, tt := range tests {

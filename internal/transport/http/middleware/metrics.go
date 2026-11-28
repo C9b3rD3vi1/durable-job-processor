@@ -9,13 +9,15 @@ import (
 	"github.com/C9b3rD3vi1/durable-job-processor/internal/observability"
 )
 
-// metricsStatusRecorder captures the final status code without changing response
-// behaviour. Unwrap keeps http.ResponseController features available.
+// metricsStatusRecorder captures the committed status code without changing
+// response behaviour. Unwrap keeps http.ResponseController features available.
 type metricsStatusRecorder struct {
 	http.ResponseWriter
 	status int
 	wrote  bool
 }
+
+func (w *metricsStatusRecorder) committed() bool { return w.wrote }
 
 func (w *metricsStatusRecorder) WriteHeader(code int) {
 	if w.wrote {
@@ -44,8 +46,8 @@ func HTTPMetrics(metrics *observability.Metrics) func(http.Handler) http.Handler
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			started := time.Now()
 			recorder := &metricsStatusRecorder{ResponseWriter: w, status: http.StatusOK}
-			// Record with defer so a recovered panic is counted as a 500 even if
-			// an inner recoverer writes the response before returning.
+			// Record with defer so panics are counted with the status actually
+			// committed to the client, including a late panic after a response.
 			defer func() {
 				route := routeLabel(r.URL.Path)
 				methodLabels := []observability.Label{observability.L("method", r.Method), observability.L("route", route)}

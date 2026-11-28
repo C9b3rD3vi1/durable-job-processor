@@ -70,6 +70,26 @@ func TestMetricsIgnoreKindMismatches(t *testing.T) {
 	}
 }
 
+func TestMetricsIgnoreUnknownNames(t *testing.T) {
+	m := NewMetrics()
+	m.Inc("jobs_submittned_total")
+	m.Add("invented_counter_total", 1)
+	m.Set("invented_gauge", 2)
+	m.Observe("invented_histogram_seconds", 0.5)
+
+	body := m.render()
+	for _, name := range []string{
+		"jobs_submittned_total",
+		"invented_counter_total",
+		"invented_gauge",
+		"invented_histogram_seconds",
+	} {
+		if strings.Contains(body, name) {
+			t.Errorf("unknown metric %q was exported:\n%s", name, body)
+		}
+	}
+}
+
 func TestMetricsLabelEscapingAndOrdering(t *testing.T) {
 	m := NewMetrics()
 	m.Inc(MetricRateLimitedTotal, L("scope", `sub"mission\test`+"\nnext"), L("alpha", "z"))

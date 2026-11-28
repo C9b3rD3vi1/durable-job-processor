@@ -197,6 +197,31 @@ func TestWebhookEgressAllowsOnlyValidatedDNSAnswers(t *testing.T) {
 	}
 }
 
+func TestWebhookClientClearsCustomTLSDialers(t *testing.T) {
+	base := &http.Client{Transport: &http.Transport{
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("custom TLS dialer must not be used")
+		},
+		DialTLS: func(string, string) (net.Conn, error) {
+			return nil, errors.New("legacy TLS dialer must not be used")
+		},
+	}}
+	client := newWebhookHTTPClient(WebhookEgressPolicy{}, base, nil)
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport = %T, want *http.Transport", client.Transport)
+	}
+	if transport.DialTLSContext != nil {
+		t.Error("custom DialTLSContext survived; HTTPS could bypass egress checks")
+	}
+	if transport.DialTLS != nil {
+		t.Error("legacy DialTLS survived; HTTPS could bypass egress checks")
+	}
+	if transport.DialContext == nil {
+		t.Error("validated DialContext is not installed")
+	}
+}
+
 func TestWebhookClientDisablesProxyAndRedirects(t *testing.T) {
 	client := newWebhookHTTPClient(WebhookEgressPolicy{}, nil, nil)
 	transport, ok := client.Transport.(*http.Transport)

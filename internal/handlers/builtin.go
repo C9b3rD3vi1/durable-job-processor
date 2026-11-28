@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 const (
 	webhookTimeout       = 10 * time.Second
 	webhookResponseLimit = 64 * 1024
+	defaultReportFormat  = "pdf"
 )
 
 // DefaultRegistry registers the job types supported by this implementation.
@@ -49,6 +51,12 @@ func DefaultRegistryWithWebhookPolicy(policy WebhookEgressPolicy) *Registry {
 // ReportGenerateHandler simulates report generation.
 type ReportGenerateHandler struct{}
 
+// allowedReportFormats is the complete set of formats this simulator returns.
+var allowedReportFormats = map[string]struct{}{
+	"pdf": {},
+	"csv": {},
+}
+
 type reportGeneratePayload struct {
 	ReportID string `json:"report_id"`
 	Format   string `json:"format"`
@@ -64,7 +72,10 @@ func validateReportGeneratePayload(raw json.RawMessage) (reportGeneratePayload, 
 		return payload, errors.New("report.generate requires report_id")
 	}
 	if payload.Format = strings.TrimSpace(payload.Format); payload.Format == "" {
-		payload.Format = "pdf"
+		payload.Format = defaultReportFormat
+	}
+	if _, allowed := allowedReportFormats[payload.Format]; !allowed {
+		return payload, fmt.Errorf("report.generate format %q is not supported", payload.Format)
 	}
 	return payload, nil
 }
@@ -102,7 +113,8 @@ func validateEmailSendPayload(raw json.RawMessage) (emailSendPayload, error) {
 		return payload, fmt.Errorf("decode email.send payload: %w", err)
 	}
 	payload.To = strings.TrimSpace(payload.To)
-	if payload.To == "" || !strings.Contains(payload.To, "@") {
+	parsed, err := mail.ParseAddress(payload.To)
+	if err != nil || parsed.Name != "" || parsed.Address != payload.To {
 		return payload, errors.New("email.send requires a valid to address")
 	}
 	return payload, nil
@@ -142,8 +154,9 @@ func validateDataImportPayload(raw json.RawMessage) (dataImportPayload, error) {
 		return payload, fmt.Errorf("decode data.import payload: %w", err)
 	}
 	payload.Source = strings.TrimSpace(payload.Source)
-	if payload.Source == "" {
-		return payload, errors.New("data.import requires source")
+	target, err := url.Parse(payload.Source)
+	if err != nil || !target.IsAbs() || (target.Host == "" && target.Opaque == "") {
+		return payload, errors.New("data.import requires source to be an absolute URI")
 	}
 	return payload, nil
 }

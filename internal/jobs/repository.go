@@ -25,11 +25,12 @@ type Repository interface {
 	// whether another page exists.
 	ListJobs(ctx context.Context, tenantID uuid.UUID, filter ListFilter, limit int) ([]*domain.Job, error)
 
-	// CancelJob cancels a queued or retry_wait job immediately. A running job
-	// receives a durable cooperative cancellation request and the boolean is
-	// true. An already cancelled job is returned unchanged. Terminal jobs
-	// return domain.ErrInvalidTransition.
-	CancelJob(ctx context.Context, tenantID, id uuid.UUID) (job *domain.Job, requested bool, err error)
+	// CancelJob cancels a queued or retry_wait job immediately and reports
+	// transitioned=true. A running job receives a durable cooperative
+	// cancellation request and reports requested=true, transitioned=false. An
+	// already cancelled job is returned unchanged with both flags false.
+	// Terminal jobs return domain.ErrInvalidTransition.
+	CancelJob(ctx context.Context, tenantID, id uuid.UUID) (job *domain.Job, requested bool, transitioned bool, err error)
 
 	// ReplayJob returns an eligible dead job to retry_wait and records the
 	// operator identity in the durable replay audit columns. It returns

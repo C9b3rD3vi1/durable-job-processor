@@ -31,6 +31,7 @@ type JobResponse struct {
 	Result            json.RawMessage  `json:"result,omitempty"`
 	LastError         *string          `json:"last_error,omitempty"`
 	ReplayCount       int              `json:"replay_count"`
+	ReplayedBy        *string          `json:"replayed_by,omitempty"`
 	ReplayedAt        *time.Time       `json:"replayed_at,omitempty"`
 	CancelRequestedAt *time.Time       `json:"cancel_requested_at,omitempty"`
 	CreatedAt         time.Time        `json:"created_at"`
@@ -53,6 +54,7 @@ func NewJobResponse(job *domain.Job) JobResponse {
 		Result:            job.Result,
 		LastError:         job.LastError,
 		ReplayCount:       job.ReplayCount,
+		ReplayedBy:        job.ReplayedBy,
 		ReplayedAt:        utcTime(job.ReplayedAt),
 		CancelRequestedAt: utcTime(job.CancelRequestedAt),
 		CreatedAt:         job.CreatedAt.UTC(),

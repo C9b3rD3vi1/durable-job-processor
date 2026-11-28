@@ -3,10 +3,14 @@ package jobs
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/C9b3rD3vi1/durable-job-processor/internal/domain"
+	"github.com/C9b3rD3vi1/durable-job-processor/internal/observability"
 	"github.com/google/uuid"
 )
 
@@ -165,6 +169,70 @@ func TestServiceCancel(t *testing.T) {
 	}
 	if repo.gotCancelTan != tenantID || repo.gotCancelID != jobID {
 		t.Errorf("repository got tenant/id = %v/%v, want %v/%v", repo.gotCancelTan, repo.gotCancelID, tenantID, jobID)
+	}
+}
+
+func TestServiceCancelCountsOneDurableTransition(t *testing.T) {
+	tenantID := uuid.New()
+	owner := uuid.New()
+	actor := Actor{TenantID: tenantID, KeyID: owner}
+	jobID := uuid.New()
+
+	tests := []struct {
+		name         string
+		status       domain.JobStatus
+		cooperative  bool
+		transitioned bool
+		wantCounter  bool
+	}{
+		{name: "immediate queued cancel", status: domain.StatusQueued, transitioned: true, wantCounter: true},
+		{name: "immediate retry_wait cancel", status: domain.StatusRetryWait, transitioned: true, wantCounter: true},
+		{name: "cooperative running request", status: domain.StatusRunning, cooperative: true},
+		{name: "idempotent repeat", status: domain.StatusCancelled},
+		{name: "concurrent repeat after immediate cancel", status: domain.StatusQueued},
+		{name: "repeat after worker finalization", status: domain.StatusRunning},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			metrics := observability.NewMetrics()
+			readJob := &domain.Job{
+				ID:             jobID,
+				TenantID:       tenantID,
+				JobType:        "test.cancel",
+				Status:         tt.status,
+				CreatedByKeyID: &owner,
+			}
+			cancelled := &domain.Job{
+				ID:             jobID,
+				TenantID:       tenantID,
+				JobType:        "test.cancel",
+				Status:         domain.StatusCancelled,
+				CreatedByKeyID: &owner,
+			}
+			repo := &fakeRepository{
+				getJob:             readJob,
+				cancelJob:          cancelled,
+				cancelReq:          tt.cooperative,
+				cancelTransitioned: tt.transitioned,
+			}
+			service := NewService(repo, testValidator(), WithMetrics(metrics))
+
+			if _, _, err := service.Cancel(context.Background(), actor, jobID); err != nil {
+				t.Fatalf("Cancel() error = %v", err)
+			}
+
+			recorder := httptest.NewRecorder()
+			metrics.Handler("").ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			body := recorder.Body.String()
+			counter := `jobs_cancelled_total{job_type="test.cancel"} 1`
+			if tt.wantCounter && !strings.Contains(body, counter) {
+				t.Errorf("durable cancellation was not counted:\n%s", body)
+			}
+			if !tt.wantCounter && strings.Contains(body, counter) {
+				t.Errorf("%s was counted without a durable transition:\n%s", tt.name, body)
+			}
+		})
 	}
 }
 

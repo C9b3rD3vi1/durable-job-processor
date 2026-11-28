@@ -85,7 +85,7 @@ var (
 		MetricJobsRetriedTotal:            {kind: kindCounter, help: "Failures that scheduled another attempt."},
 		MetricJobsDeadTotal:               {kind: kindCounter, help: "Jobs moved to the dead state."},
 		MetricJobsReplayedTotal:           {kind: kindCounter, help: "Dead jobs replayed by an operator."},
-		MetricJobsCancelledTotal:          {kind: kindCounter, help: "Jobs cancelled by a client or operator."},
+		MetricJobsCancelledTotal:          {kind: kindCounter, help: "Jobs cancelled by API cancellation or worker finalization; excludes lease-recovery cancellations."},
 		MetricJobAttemptsTotal:            {kind: kindCounter, help: "Job execution attempts started by a worker."},
 		MetricJobWaitDuration:             {kind: kindHistogram, help: "Time between job creation and execution in seconds.", bounds: waitBuckets},
 		MetricJobExecutionDuration:        {kind: kindHistogram, help: "Handler execution duration in seconds.", bounds: durationBuckets},
@@ -174,40 +174,25 @@ func NewMetrics() *Metrics {
 	return registry
 }
 
-func (m *Metrics) getOrCreate(name string, kind metricKind) *metric {
+// metric returns only a name registered in definitions. A typo in a recording
+// call must not silently create a new exported series.
+func (m *Metrics) metric(name string) *metric {
 	if m == nil {
 		return nil
 	}
 	m.mu.RLock()
-	mt := m.metrics[name]
-	m.mu.RUnlock()
-	if mt != nil {
-		return mt
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if mt = m.metrics[name]; mt == nil {
-		def := definitions[name]
-		if def.help == "" {
-			def = metricDef{kind: kind, help: name, bounds: durationBuckets}
-		}
-		mt = &metric{name: name, def: def, values: make(map[string]*sample)}
-		m.metrics[name] = mt
-		m.names = append(m.names, name)
-		sort.Strings(m.names)
-	}
-	return mt
+	defer m.mu.RUnlock()
+	return m.metrics[name]
 }
 
 // metricForKind returns mt only when its registered kind is one of kinds.
-// Mismatched calls are ignored instead of creating a sample shape that render
-// cannot safely expose.
+// Unknown names and mismatched calls are ignored instead of creating a sample
+// shape that render cannot safely expose.
 func (m *Metrics) metricForKind(name string, kinds ...metricKind) *metric {
 	if len(kinds) == 0 {
 		return nil
 	}
-	mt := m.getOrCreate(name, kinds[0])
+	mt := m.metric(name)
 	if mt == nil {
 		return nil
 	}

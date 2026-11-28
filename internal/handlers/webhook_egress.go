@@ -209,6 +209,11 @@ func newWebhookHTTPClient(policy WebhookEgressPolicy, base *http.Client, resolve
 		transport = http.DefaultTransport.(*http.Transport).Clone()
 	}
 	transport.DialContext = webhookDialContext(policy, resolve)
+	// HTTPS uses DialTLSContext when set, which would bypass the validated
+	// DialContext above. DialTLS is the deprecated predecessor and has the same
+	// problem, so both must be cleared before the transport is installed.
+	transport.DialTLSContext = nil
+	transport.DialTLS = nil
 	// A proxy would forward the request from its own network, bypassing the
 	// destination checks performed by our dialer.
 	transport.Proxy = nil

@@ -20,8 +20,9 @@ configuration and operating procedures are documented in the
 
 ## Design reference
 
-The authoritative architecture design is
-[`Durable_Job_Processor_Architecture_Design.docx`](architecture/Durable_Job_Processor_Architecture_Design.docx).
-The diagram source is available as
-[`Durable_Job_Processor_Architecture_Mermaid.md`](architecture/Durable_Job_Processor_Architecture_Mermaid.md),
-with rendered SVG and PNG files in the same directory.
+Backend source is authoritative for API contracts. The authoritative diagram
+source is
+[`Durable_Job_Processor_Architecture_Mermaid.md`](architecture/Durable_Job_Processor_Architecture_Mermaid.md).
+The DOCX, SVG and PNG files in the same directory are presentation copies that
+may lag the code. Production dashboard deployment is defined in
+[`PRODUCTION_ARCHITECTURE.md`](PRODUCTION_ARCHITECTURE.md).

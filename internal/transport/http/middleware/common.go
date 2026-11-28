@@ -29,7 +29,7 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			start := time.Now()
 			rec := &statusRecorder{ResponseWriter: w}
 			// Log with defer so a recovered panic still produces an HTTP request
-			// log line with the final 500 status.
+			// log line with the status actually committed to the client.
 			defer func() {
 				status := rec.status
 				if status == 0 {
@@ -49,7 +49,9 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-// Recoverer converts panics into safe 500 responses and logs the stack.
+// Recoverer converts panics into safe 500 responses and logs the stack. Once a
+// handler has already committed a status, it only logs the panic: writing a
+// second status or error body would append malformed data to the response.
 func Recoverer(logger *slog.Logger) func(http.Handler) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
@@ -64,6 +66,9 @@ func Recoverer(logger *slog.Logger) func(http.Handler) http.Handler {
 						"path", r.URL.Path,
 						"stack", string(debug.Stack()),
 					)
+					if responseCommitted(w) {
+						return
+					}
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusInternalServerError)
 					_ = json.NewEncoder(w).Encode(dto.ErrorResponse{
@@ -79,11 +84,34 @@ func Recoverer(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
+type commitChecker interface {
+	committed() bool
+}
+
+// responseCommitted walks the recorder chain so Recoverer honors statuses
+// committed through any middleware recorder, not just the raw writer.
+func responseCommitted(w http.ResponseWriter) bool {
+	for {
+		if checker, ok := w.(commitChecker); ok && checker.committed() {
+			return true
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		w = unwrapper.Unwrap()
+	}
+}
+
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
 	bytes  int
 }
+
+func (r *statusRecorder) committed() bool { return r.status != 0 }
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 func (r *statusRecorder) WriteHeader(status int) {
 	if r.status == 0 {

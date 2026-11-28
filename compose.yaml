@@ -108,6 +108,32 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dashboard
+    environment:
+      DJP_API_ORIGIN: http://api:8080
+      DJP_METRICS_API_ORIGIN: http://api:9090
+      DJP_METRICS_WORKER_ORIGIN: http://worker:9091
+      DJP_API_TOKEN: ${DJP_API_TOKEN:-}
+      DJP_METRICS_TOKEN: ${METRICS_TOKEN:-local-metrics-token}
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8081}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+      worker:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
   prometheus:
     image: prom/prometheus:v2.54.1
     command:
